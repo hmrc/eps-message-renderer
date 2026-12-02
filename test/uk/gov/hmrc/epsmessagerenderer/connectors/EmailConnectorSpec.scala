@@ -18,14 +18,14 @@ package uk.gov.hmrc.epsmessagerenderer.connectors
 
 import com.github.tomakehurst.wiremock.client.WireMock.*
 import com.github.tomakehurst.wiremock.http.Fault
-import org.mockito.Mockito.{reset, times, verify}
+import org.mockito.Mockito.{ reset, times, verify }
 import play.api.Application
-import play.api.http.Status.{ACCEPTED, BAD_REQUEST}
+import play.api.http.Status.{ ACCEPTED, BAD_REQUEST }
 import play.api.inject.guice.GuiceApplicationBuilder
 import play.api.libs.json.Json
 import play.api.test.Helpers.*
 import uk.gov.hmrc.epsmessagerenderer.BaseSpec
-import uk.gov.hmrc.epsmessagerenderer.models.{EmailAlert, EmailAlertError, EmailAlertResponse, EmailAlertSuccess}
+import uk.gov.hmrc.epsmessagerenderer.models.{ EmailAlert, EmailAlertError, EmailAlertResponse, EmailAlertSuccess }
 
 class EmailConnectorSpec extends BaseSpec with WireMockHelper {
 
@@ -103,7 +103,7 @@ class EmailConnectorSpec extends BaseSpec with WireMockHelper {
         )
 
         await(sut.sendPayeAlert(emailAddress, taxpayersName, nino, templateId, Some("2026"))) mustBe EmailAlertSuccess
-        
+
         verify(mockMetrics).sentEmailCount()
 
         server.verify(

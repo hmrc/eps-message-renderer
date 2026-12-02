@@ -77,7 +77,7 @@ class PayeAlerter @Inject() (
     }
 
   private def sendEmailAlert(notification: PayeNotificationWorkItem, person: NpsPerson, emailAddress: String)(implicit
-                                                                                                              hc: HeaderCarrier
+    hc: HeaderCarrier
   ): Future[Boolean] =
     emailConnector.sendPayeAlert(
       emailAddress,
