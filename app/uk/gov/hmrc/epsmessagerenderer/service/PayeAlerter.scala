@@ -51,7 +51,7 @@ class PayeAlerter @Inject() (
     val ninoWithTempSuffix = ninoFromInputStringOrAppendTempSuffix(nino)
 
     getPersonDetails(ninoWithTempSuffix).flatMap {
-      case PersonResult(OK, Some(person)) => verifyEmailAndSendPayeAlert(notification, person)
+      case PersonResult(OK, Some(person)) => verifyEmailAndSendAlert(notification, person)
 
       case PersonResult(NOT_FOUND, None) =>
         hodsAdapterConnector.optUserOutOfPrintSuppression(ninoWithTempSuffix.nino)
@@ -61,27 +61,37 @@ class PayeAlerter @Inject() (
     }
   }
 
-  private def verifyEmailAndSendPayeAlert(notification: PayeNotificationWorkItem, person: NpsPerson)(implicit
+  private def verifyEmailAndSendAlert(notification: PayeNotificationWorkItem, person: NpsPerson)(implicit
     hc: HeaderCarrier
   ) =
     preferencesConnector.getVerifiedEmailAddress(Nino(person.nino)).flatMap {
       case EmailValidation(emailAddress) =>
-        emailConnector.sendPayeAlert(
-          emailAddress,
-          SalutationHelper.salutationFrom(NpsPerson.getTaxpayersName(person)),
-          Nino(person.nino),
-          templateIdForEmailAlert(notification.alerts.alert),
-          additionalParameterForEmailAlert(notification)
-        ) flatMap { _ =>
-          mobileConnector.checkAndSendNotification(Nino(person.nino))
-          setStatus(Succeeded, notification.statusUrl)
-        }
+        sendEmailAlert(notification, person, emailAddress)
 
       case VerifiedEmailNotFound(_) =>
         hodsAdapterConnector.optUserOutOfPrintSuppression(person.nino)
         setStatus(PermanentlyFailed, notification.statusUrl)
 
       case VerifiedEmailError(_) =>
+        setStatus(Failed, notification.statusUrl)
+    }
+
+  private def sendEmailAlert(notification: PayeNotificationWorkItem, person: NpsPerson, emailAddress: String)(implicit
+    hc: HeaderCarrier
+  ) =
+    emailConnector.sendPayeAlert(
+      emailAddress,
+      SalutationHelper.salutationFrom(NpsPerson.getTaxpayersName(person)),
+      Nino(person.nino),
+      templateIdForEmailAlert(notification.alerts.alert),
+      additionalParameterForEmailAlert(notification)
+    ) flatMap {
+      case EmailAlertSuccess =>
+        mobileConnector.checkAndSendNotification(Nino(person.nino))
+        setStatus(Succeeded, notification.statusUrl)
+      case EmailAlertError(reason) if reason.contains("400") =>
+        setStatus(PermanentlyFailed, notification.statusUrl)
+      case EmailAlertError(reason) =>
         setStatus(Failed, notification.statusUrl)
     }
 
