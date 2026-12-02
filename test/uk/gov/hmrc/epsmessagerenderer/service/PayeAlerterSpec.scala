@@ -184,6 +184,40 @@ class PayeAlerterSpec extends BaseSpec with IntegrationPatience with LogCapturin
           .sendPayeAlert(any[String], any[String], any[Nino], any[String], any[Option[String]])(any[HeaderCarrier])
       }
     }
+
+    "send email alert request & set status to permanently-failed" when {
+      "response received is 400" in new LocalSetup {
+        override def sendPayeAlertResponse: Future[EmailAlertResponse] =
+          Future.successful(
+            EmailAlertError("Response 400")
+          )
+
+        sut.processNotification(payeAlert).futureValue mustBe true
+
+        verify(mockHodsAdapterConnector, times(1))
+          .setWorkItemStatus(any[String], meq(NotificationStatus(PermanentlyFailed, None)))(
+            any[HeaderCarrier],
+            any[ExecutionContext]
+          )
+      }
+    }
+
+    "send email alert request & set status to failed" when {
+      "response received is 500" in new LocalSetup {
+        override def sendPayeAlertResponse: Future[EmailAlertResponse] =
+          Future.successful(
+            EmailAlertError("Response 500")
+          )
+
+        sut.processNotification(payeAlert).futureValue mustBe true
+
+        verify(mockHodsAdapterConnector, times(1))
+          .setWorkItemStatus(any[String], meq(NotificationStatus(Failed, None)))(
+            any[HeaderCarrier],
+            any[ExecutionContext]
+          )
+      }
+    }
   }
 
   "setStatus" must {
@@ -208,13 +242,12 @@ class PayeAlerterSpec extends BaseSpec with IntegrationPatience with LogCapturin
   trait LocalSetup {
 
     val empty_string = ""
+
     def getPersonResponse: Future[HttpResponse] = Future.successful {
-      val body = Json.toJson(NpsPerson(nino.value, "Mr", "John", "Doe"))
       HttpResponse.apply(
         OK,
-        body.toString()
+        Json.toJson(NpsPerson(nino.value, "Mr", "John", "Doe")).toString()
       )
-
     }
 
     def setWorkItemStatusResponse(): Future[Boolean] = Future.successful(true)
@@ -229,11 +262,14 @@ class PayeAlerterSpec extends BaseSpec with IntegrationPatience with LogCapturin
     )
 
     val payeAlert: PayeNotificationWorkItem = payeNotificationWorkItem("AT657550C")
+
     def payeAlertWithNoticeTypeAndParameters(noticeType: String = "CY"): PayeNotificationWorkItem =
       payeNotificationWorkItem("AT657550", true, noticeType)
 
     def getVerifiedEmailAddressResponse: Future[VerifiedEmailAddressResponse] =
       Future.successful(EmailValidation("test@gmail.com"))
+
+    def sendPayeAlertResponse: Future[EmailAlertResponse] = Future.successful(EmailAlertSuccess)
 
     when(
       mockPreferencesConnector.getVerifiedEmailAddress(any[TaxIdentifier])(any[HeaderCarrier], any[ExecutionContext])
@@ -242,7 +278,7 @@ class PayeAlerterSpec extends BaseSpec with IntegrationPatience with LogCapturin
     when(
       mockEmailConnector
         .sendPayeAlert(any[String], any[String], any[Nino], any[String], any[Option[String]])(any[HeaderCarrier])
-    ).thenReturn(Future.successful(()))
+    ).thenReturn(sendPayeAlertResponse)
 
     when(
       mockMobileConnector.checkAndSendNotification(any[Nino])(any[HeaderCarrier], any[ExecutionContext])
@@ -250,12 +286,13 @@ class PayeAlerterSpec extends BaseSpec with IntegrationPatience with LogCapturin
 
     when(mockHodsAdapterConnector.getPerson(any[Nino])(any[HeaderCarrier], any[ExecutionContext]))
       .thenReturn(getPersonResponse)
+
     when(mockHodsAdapterConnector.optUserOutOfPrintSuppression(any[String])(any[HeaderCarrier], any[ExecutionContext]))
       .thenReturn(Future.successful(true))
+
     when(
       mockHodsAdapterConnector
         .setWorkItemStatus(any[String], any[NotificationStatus])(any[HeaderCarrier], any[ExecutionContext])
-    )
-      .thenReturn(setWorkItemStatusResponse())
+    ).thenReturn(setWorkItemStatusResponse())
   }
 }
