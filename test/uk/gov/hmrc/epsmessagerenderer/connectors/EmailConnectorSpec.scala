@@ -16,16 +16,16 @@
 
 package uk.gov.hmrc.epsmessagerenderer.connectors
 
-import com.github.tomakehurst.wiremock.client.WireMock._
+import com.github.tomakehurst.wiremock.client.WireMock.*
 import com.github.tomakehurst.wiremock.http.Fault
 import org.mockito.Mockito.{ reset, times, verify }
 import play.api.Application
 import play.api.http.Status.{ ACCEPTED, BAD_REQUEST }
 import play.api.inject.guice.GuiceApplicationBuilder
 import play.api.libs.json.Json
-import play.api.test.Helpers._
+import play.api.test.Helpers.*
 import uk.gov.hmrc.epsmessagerenderer.BaseSpec
-import uk.gov.hmrc.epsmessagerenderer.models.EmailAlert
+import uk.gov.hmrc.epsmessagerenderer.models.{ EmailAlert, EmailAlertError, EmailAlertResponse, EmailAlertSuccess }
 
 class EmailConnectorSpec extends BaseSpec with WireMockHelper {
 
@@ -102,18 +102,18 @@ class EmailConnectorSpec extends BaseSpec with WireMockHelper {
             .willReturn(aResponse.withStatus(ACCEPTED))
         )
 
-        await(sut.sendPayeAlert(emailAddress, taxpayersName, nino, templateId, Some("2026")))
+        await(sut.sendPayeAlert(emailAddress, taxpayersName, nino, templateId, Some("2026"))) mustBe EmailAlertSuccess
+
         verify(mockMetrics).sentEmailCount()
 
         server.verify(
           postRequestedFor(urlEqualTo(sendPayeAlertUrl))
             .withRequestBody(equalTo(Json.toJson(emailAlert).toString))
         )
-
       }
     }
 
-    "throw an exception and not send an email alert" when {
+    "return error response not send an email alert" when {
 
       "the http call returns any other status" in {
 
@@ -122,11 +122,9 @@ class EmailConnectorSpec extends BaseSpec with WireMockHelper {
             .willReturn(aResponse.withStatus(BAD_REQUEST))
         )
 
-        val e = intercept[Exception] {
-          await(sut.sendPayeAlert(emailAddress, taxpayersName, nino))
-        }
+        val res = await(sut.sendPayeAlert(emailAddress, taxpayersName, nino))
 
-        e.getMessage must include(s"Unexpected response ($BAD_REQUEST) from email service")
+        res mustBe EmailAlertError("Response received: 400")
 
         verify(mockMetrics, times(0)).sentEmailCount()
       }
@@ -138,9 +136,9 @@ class EmailConnectorSpec extends BaseSpec with WireMockHelper {
             .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE))
         )
 
-        intercept[Exception] {
-          await(sut.sendPayeAlert(emailAddress, taxpayersName, nino))
-        }
+        val res = await(sut.sendPayeAlert(emailAddress, taxpayersName, nino))
+
+        res mustBe EmailAlertError("Remotely closed")
 
         verify(mockMetrics, times(0)).sentEmailCount()
       }

@@ -17,20 +17,19 @@
 package uk.gov.hmrc.epsmessagerenderer.connectors
 
 import play.api.Logging
-import uk.gov.hmrc.play.bootstrap.metrics.Metrics as KenshooMetrics
 import play.api.http.Status.ACCEPTED
 import play.api.libs.json.Json
 import play.api.libs.ws.writeableOf_JsValue
 import uk.gov.hmrc.domain.Nino
 import uk.gov.hmrc.epsmessagerenderer.metrics.{ HasMetrics, Metrics }
-import uk.gov.hmrc.epsmessagerenderer.models.EmailAlert
+import uk.gov.hmrc.epsmessagerenderer.models.{ EmailAlert, EmailAlertError, EmailAlertResponse, EmailAlertSuccess }
 import uk.gov.hmrc.epsmessagerenderer.utils.Auditing
-import uk.gov.hmrc.http.{ HeaderCarrier, HttpException, HttpResponse }
-import uk.gov.hmrc.http.client.HttpClientV2
 import uk.gov.hmrc.http.HttpReads.Implicits.*
+import uk.gov.hmrc.http.client.HttpClientV2
+import uk.gov.hmrc.http.{ HeaderCarrier, HttpResponse, StringContextOps }
 import uk.gov.hmrc.play.audit.model.EventTypes
 import uk.gov.hmrc.play.bootstrap.config.ServicesConfig
-import uk.gov.hmrc.http.StringContextOps
+import uk.gov.hmrc.play.bootstrap.metrics.Metrics as KenshooMetrics
 
 import javax.inject.Inject
 import scala.concurrent.{ ExecutionContext, Future }
@@ -54,7 +53,7 @@ class EmailConnector @Inject() (
     taxYear: Option[String] = None
   )(implicit
     hc: HeaderCarrier
-  ): Future[Unit] = {
+  ): Future[EmailAlertResponse] = {
 
     val alert = EmailAlert(
       List(emailAddress),
@@ -79,25 +78,26 @@ class EmailConnector @Inject() (
                 s"Sent email to: $emailAddress",
                 nino
               )
-            case s =>
+              EmailAlertSuccess
+
+            case status =>
               timer.completeTimerAndIncrementFailedCounter()
               auditing.createAudit(
                 EventTypes.Failed,
-                s"Failed to send email to: $emailAddress | returned $s",
+                s"Failed to send email to: $emailAddress | returned $status",
                 nino
               )
-              throw new HttpException(s"Unexpected response ($s) from email service", s)
+              EmailAlertError(s"Response received: $status")
           }
         } recover { case ex =>
         timer.completeTimerAndIncrementFailedCounter()
-        logger.error(s"Problem occurred while sending paye alert for ${nino.nino} due to ${ex.getMessage}")
-
+        logger.error(s"Failed to send email for ${nino.nino} due to ${ex.getMessage}")
         auditing.createAudit(
           EventTypes.Failed,
           s"Failed to send email due to ${ex.getMessage}",
           nino
         )
-        throw new Exception(ex.getMessage, ex)
+        EmailAlertError(ex.getMessage)
       }
     }
   }
