@@ -16,138 +16,386 @@
 
 package controllers
 
-import com.github.tomakehurst.wiremock.client.WireMock.{ aResponse, equalTo, get, ok, post, serverError, urlEqualTo }
+import com.github.tomakehurst.wiremock.client.WireMock.*
+import com.github.tomakehurst.wiremock.http.Fault
 import play.api.Application
 import play.api.http.Status.{ ACCEPTED, NO_CONTENT }
 import play.api.inject.guice.GuiceApplicationBuilder
 import play.api.libs.json.Json
 import play.api.test.Helpers.*
 import play.api.test.{ FakeHeaders, FakeRequest }
-import uk.gov.hmrc.epsmessagerenderer.models.{ EmailAlert, EmailValidation, IdentifierStatus }
+import uk.gov.hmrc.epsmessagerenderer.models.{ EmailAlert, EmailValidation, IdentifierStatus, NotificationStatus }
 import uk.gov.hmrc.epsmessagerenderer.models.nps.NpsPerson
+import uk.gov.hmrc.epsmessagerenderer.models.workitem.ProcessingStatus
+import uk.gov.hmrc.epsmessagerenderer.models.workitem.ProcessingStatus.{ Failed, PermanentlyFailed, Succeeded }
 import utils.IntegrationSpec
 
 class AlertControllerISpec extends IntegrationSpec {
 
-  "/eps-message-renderer/process-notification" must {
+  private val processNotificationUrl = "/eps-message-renderer/process-notification"
+  private val preferencesPersonUrl = s"/eps-hods-adapter/preferences/person/${generatedNino.nino}"
+  private val preferencesVerifiedEmailUrl =
+    s"/preferences/verified-email?regime=paye&taxId=${generatedNino.nino}"
+  private val emailUrl = "/hmrc/email"
+  private val mobileNotificationUrl = s"/is-registered/nino/${generatedNino.nino}"
+  private val mobileNotificationSendUrl = "/send/p2"
+  private val statusUrl =
+    "/eps-hods-adapter/preferences/alert/print-suppression/123456/status"
 
-    val processNotificationUrl = "/eps-message-renderer/process-notification"
-    val preferencesPersonUrl = s"/eps-hods-adapter/preferences/person/$generatedNino"
-    val preferencesVerifiedEmailUrl = s"/preferences/verified-email?regime=paye&taxId=${generatedNino.nino}"
-    val emailUrl = "/hmrc/email"
-    val mobileNotificationUrl = s"/is-registered/nino/${generatedNino.nino}"
-    val mobileNotificationSendUrl = "/send/p2"
+  private def processNotificationRequest = FakeRequest(
+    method = "POST",
+    uri = processNotificationUrl,
+    headers = FakeHeaders(),
+    body = Json.parse(
+      s"""
+         |{
+         |  "id":"123456",
+         |  "modifiedDetails":{
+         |    "createdAt":"2025-05-01T13:07:02.000Z",
+         |    "lastUpdated":"2025-05-01T13:07:02.000Z"
+         |  },
+         |  "failures":0,
+         |  "alerts":{
+         |    "alert":{
+         |      "identifier":{"id_type":"nino","value":"${generatedNino.nino}"},
+         |      "hod_id":"nps",
+         |      "template_id":"0004",
+         |      "parameters":{"taxYear":"2027"},
+         |      "notice_type":"CY_PLUS_1"
+         |    }
+         |  },
+         |  "statusUrl":"$statusUrl"
+         |}
+         |""".stripMargin
+    )
+  )
 
-    "return an ACCEPTED response" in {
-      val processNotificationBody = FakeRequest(
-        method = "POST",
-        uri = processNotificationUrl,
-        headers = FakeHeaders(),
-        body = Json.parse(
-          s"""
-             |{"id":"123456",
-             |"modifiedDetails":{"createdAt":"2025-05-01T13:07:02.000Z","lastUpdated":"2025-05-01T13:07:02.000Z"},
-             |"failures":0,
-             |"alerts":{"alert":{
-             |"identifier":{"id_type":"nino","value":"${generatedNino.nino}"},
-             |"hod_id":"nps",
-             |"template_id":"0004",
-             |"parameters": {"taxYear": "2027"},
-             |"notice_type": "CY_PLUS_1"}
-             |},
-             |"statusUrl":"/eps-hods-adapter/preferences/alert/print-suppression/123456/status"
-             |}""".stripMargin
+  private def stubPreferencesPerson(status: Int = OK): Unit =
+    server.stubFor(
+      get(urlEqualTo(preferencesPersonUrl))
+        .willReturn(
+          if (status == OK)
+            ok(
+              Json
+                .toJson(
+                  NpsPerson(generatedNino.value, "Mr", "John", "Smith")
+                )
+                .toString
+            )
+          else
+            aResponse().withStatus(status)
         )
-      )
+    )
 
-      val emailAlert = EmailAlert(
-        List("test@digital.gov.uk"),
-        "annual_tax_estimate_message_alert",
-        Map("fullName" -> "Mr John Smith", "taxYear" -> "2027"),
-        eventUrl = None,
-        tags = Map("nino" -> s"${generatedNino.nino}", "form-type" -> "P2")
-      )
+  private def stubVerifiedEmail(status: Int = OK): Unit =
+    server.stubFor(
+      get(urlEqualTo(preferencesVerifiedEmailUrl))
+        .willReturn(
+          if (status == OK)
+            ok(Json.toJson(EmailValidation("test@digital.gov.uk")).toString)
+          else
+            aResponse().withStatus(status)
+        )
+    )
+
+  private def stubEmail(status: Int = ACCEPTED): Unit =
+    server.stubFor(
+      post(urlEqualTo(emailUrl))
+        .willReturn(aResponse().withStatus(status))
+    )
+
+  private def stubMobileNotification(): Unit = {
+    server.stubFor(
+      get(urlEqualTo(mobileNotificationUrl))
+        .willReturn(ok(Json.toJson(IdentifierStatus(true)).toString))
+    )
+
+    server.stubFor(
+      post(urlEqualTo(mobileNotificationSendUrl))
+        .willReturn(ok())
+    )
+  }
+
+  private def stubStatus(status: Int = NO_CONTENT): Unit =
+    server.stubFor(
+      post(urlEqualTo(statusUrl))
+        .willReturn(aResponse().withStatus(status))
+    )
+
+  private def stubSuccessfulDependencies(): Unit = {
+    stubPreferencesPerson()
+    stubVerifiedEmail()
+    stubEmail()
+    stubMobileNotification()
+    stubStatus()
+  }
+
+  private def stubException(method: String, url: String): Unit =
+    server.stubFor(
+      request(method, urlEqualTo(url))
+        .willReturn(
+          aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)
+        )
+    )
+
+  private def verifyStatusUpdate(expectedStatus: ProcessingStatus): Unit =
+    server.verify(
+      postRequestedFor(urlEqualTo(statusUrl))
+        .withRequestBody(
+          equalToJson(
+            Json.toJson(NotificationStatus(expectedStatus, None)).toString
+          )
+        )
+    )
+
+  "/eps-message-renderer/process-notification - Preferences Person" must {
+
+    "return ACCEPTED and mark notification as Succeeded when Person returns OK" in {
+      server.resetAll()
+      stubSuccessfulDependencies()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Succeeded)
+    }
+
+    "return ACCEPTED and mark notification as PermanentlyFailed when Person returns NOT_FOUND" in {
+      server.resetAll()
+      stubPreferencesPerson(NOT_FOUND)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(PermanentlyFailed)
+    }
+
+    "return ACCEPTED and mark notification as Failed when Person returns BAD_REQUEST" in {
+      server.resetAll()
+      stubPreferencesPerson(BAD_REQUEST)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Failed)
+    }
+
+    "return ACCEPTED and mark notification as Failed when Person throws an exception" in {
+      server.resetAll()
+      stubException("GET", preferencesPersonUrl)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Failed)
+    }
+
+    "return ACCEPTED and mark notification as Failed when Person returns invalid JSON" in {
+      server.resetAll()
 
       server.stubFor(
         get(urlEqualTo(preferencesPersonUrl))
-          .willReturn(ok(Json.toJson(NpsPerson(generatedNino.value, "Mr", "John", "Smith")).toString))
+          .willReturn(ok("invalid-json"))
       )
+
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Failed)
+    }
+  }
+
+  "/eps-message-renderer/process-notification - Preferences Verified Email" must {
+
+    "return ACCEPTED and mark notification as Succeeded when verified email returns OK" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail()
+      stubEmail()
+      stubMobileNotification()
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Succeeded)
+    }
+
+    "return ACCEPTED and mark notification as PermanentlyFailed when verified email returns NOT_FOUND" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail(NOT_FOUND)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(PermanentlyFailed)
+    }
+
+    "return ACCEPTED and mark notification as Failed when verified email returns BAD_REQUEST" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail(BAD_REQUEST)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Failed)
+    }
+
+    "return ACCEPTED and mark notification as Failed when verified email throws an exception" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubException("GET", preferencesVerifiedEmailUrl)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Failed)
+    }
+
+    "return ACCEPTED and mark notification as Failed when verified email returns invalid JSON" in {
+      server.resetAll()
+      stubPreferencesPerson()
 
       server.stubFor(
         get(urlEqualTo(preferencesVerifiedEmailUrl))
-          .willReturn(ok(Json.toJson(EmailValidation("test@digital.gov.uk")).toString))
+          .willReturn(ok("invalid-json"))
       )
 
-      server.stubFor(
-        post(urlEqualTo(emailUrl))
-          .withRequestBody(equalTo(Json.toJson(emailAlert).toString))
-          .willReturn(
-            aResponse()
-              .withStatus(ACCEPTED)
-          )
-      )
+      stubStatus()
 
-      server.stubFor(
-        get(urlEqualTo(mobileNotificationUrl))
-          .willReturn(ok(Json.toJson(IdentifierStatus(true)).toString))
-      )
+      val result = route(app, processNotificationRequest).get
 
-      server.stubFor(
-        post(urlEqualTo(mobileNotificationSendUrl))
-          .willReturn(ok)
-      )
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
 
-      server.stubFor(
-        post(urlEqualTo("/eps-hods-adapter/preferences/alert/print-suppression/123456/status"))
-          .willReturn(
-            aResponse()
-              .withStatus(NO_CONTENT)
-          )
-      )
+      verifyStatusUpdate(Failed)
+    }
+  }
 
-      val result = route(app, processNotificationBody)
+  "/eps-message-renderer/process-notification - HMRC Email" must {
 
-      result.map(status) mustBe Some(ACCEPTED)
+    "return ACCEPTED and mark notification as Succeeded when email returns ACCEPTED" in {
+      server.resetAll()
+      stubSuccessfulDependencies()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Succeeded)
     }
 
-    "return a INTERNAL_SERVER_ERROR response" in {
-      val processNotificationBody = FakeRequest(
-        method = "POST",
-        uri = processNotificationUrl,
-        headers = FakeHeaders(),
-        body = Json.parse(
-          s"""
-             |{"id":"123456",
-             |"modifiedDetails":{"createdAt":"2025-05-01T13:07:02.000Z","lastUpdated":"2025-05-01T13:07:02.000Z"},
-             |"failures":0,
-             |"alerts":{"alert":{
-             |"identifier":{"id_type":"nino","value":"${generatedNino.nino}"},
-             |"hod_id":"nps",
-             |"template_id":"0004",
-             |"parameters": {"taxYear": "2027"},
-             |"notice_type": "CY_PLUS_1"}
-             |},
-             |"statusUrl":"/eps-hods-adapter/preferences/alert/print-suppression/123456/status"
-             |}""".stripMargin
-        )
-      )
+    "return ACCEPTED and mark notification as Failed when email returns NOT_FOUND" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail()
+      stubEmail(NOT_FOUND)
+      stubStatus()
 
-      server.stubFor(
-        get(urlEqualTo(preferencesPersonUrl))
-          .willReturn(serverError())
-      )
+      val result = route(app, processNotificationRequest).get
 
-      server.stubFor(
-        post(urlEqualTo("/eps-hods-adapter/preferences/alert/print-suppression/123456/status"))
-          .willReturn(
-            aResponse()
-              .withStatus(INTERNAL_SERVER_ERROR)
-          )
-      )
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
 
-      val result = route(app, processNotificationBody)
+      verifyStatusUpdate(Failed)
+    }
 
-      result.map(status) mustBe Some(INTERNAL_SERVER_ERROR)
+    "return ACCEPTED and mark notification as PermanentlyFailed when email returns BAD_REQUEST" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail()
+      stubEmail(BAD_REQUEST)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(PermanentlyFailed)
+    }
+
+    "return ACCEPTED and mark notification as Failed when email throws an exception" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail()
+      stubException("POST", emailUrl)
+      stubStatus()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Failed)
+    }
+  }
+
+  "/eps-message-renderer/process-notification - Print Suppression Status" must {
+
+    "return ACCEPTED when status update succeeds" in {
+      server.resetAll()
+      stubSuccessfulDependencies()
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe ACCEPTED
+
+      verifyStatusUpdate(Succeeded)
+    }
+
+    "return INTERNAL_SERVER_ERROR when status update returns NOT_FOUND" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail()
+      stubEmail()
+      stubMobileNotification()
+      stubStatus(NOT_FOUND)
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe INTERNAL_SERVER_ERROR
+    }
+
+    "return INTERNAL_SERVER_ERROR when status update returns BAD_REQUEST" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail()
+      stubEmail()
+      stubMobileNotification()
+      stubStatus(BAD_REQUEST)
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe INTERNAL_SERVER_ERROR
+    }
+
+    "return INTERNAL_SERVER_ERROR when status update throws an exception" in {
+      server.resetAll()
+      stubPreferencesPerson()
+      stubVerifiedEmail()
+      stubEmail()
+      stubMobileNotification()
+      stubException("POST", statusUrl)
+
+      val result = route(app, processNotificationRequest).get
+
+      play.api.test.Helpers.status(result) mustBe INTERNAL_SERVER_ERROR
     }
   }
 
