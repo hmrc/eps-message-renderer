@@ -134,7 +134,7 @@ class AlertControllerISpec extends IntegrationSpec {
     server.stubFor(
       request(method, urlEqualTo(url))
         .willReturn(
-          aResponse().withFault(Fault.EMPTY_RESPONSE)
+          aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)
         )
     )
 
