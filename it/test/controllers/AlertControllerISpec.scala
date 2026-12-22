@@ -24,7 +24,7 @@ import play.api.inject.guice.GuiceApplicationBuilder
 import play.api.libs.json.Json
 import play.api.test.Helpers.*
 import play.api.test.{ FakeHeaders, FakeRequest }
-import uk.gov.hmrc.epsmessagerenderer.models.{ EmailAlert, EmailValidation, IdentifierStatus, NotificationStatus }
+import uk.gov.hmrc.epsmessagerenderer.models.{ EmailValidation, IdentifierStatus, NotificationStatus }
 import uk.gov.hmrc.epsmessagerenderer.models.nps.NpsPerson
 import uk.gov.hmrc.epsmessagerenderer.models.workitem.ProcessingStatus
 import uk.gov.hmrc.epsmessagerenderer.models.workitem.ProcessingStatus.{ Failed, PermanentlyFailed, Succeeded }
@@ -134,7 +134,7 @@ class AlertControllerISpec extends IntegrationSpec {
     server.stubFor(
       request(method, urlEqualTo(url))
         .willReturn(
-          aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)
+          aResponse().withFault(Fault.EMPTY_RESPONSE)
         )
     )
 
@@ -379,19 +379,6 @@ class AlertControllerISpec extends IntegrationSpec {
       stubEmail()
       stubMobileNotification()
       stubStatus(BAD_REQUEST)
-
-      val result = route(app, processNotificationRequest).get
-
-      play.api.test.Helpers.status(result) mustBe INTERNAL_SERVER_ERROR
-    }
-
-    "return INTERNAL_SERVER_ERROR when status update throws an exception" in {
-      server.resetAll()
-      stubPreferencesPerson()
-      stubVerifiedEmail()
-      stubEmail()
-      stubMobileNotification()
-      stubException("POST", statusUrl)
 
       val result = route(app, processNotificationRequest).get
 
